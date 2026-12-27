@@ -51,6 +51,12 @@
       const e = (lng - mLng) * M_POR_GRAU_LAT * kLng, n = (lat - mLat) * M_POR_GRAU_LAT;
       return { x: fx[0] * e + fx[1] * n + fx[2] + mx, y: fy[0] * e + fy[1] * n + fy[2] + my };
     };
+    // Caminho inverso: posição no desenho -> coordenada real
+    const paraGps = (x, y) => {
+      const e = ge[0] * (x - mx) + ge[1] * (y - my) + ge[2];
+      const n = gn[0] * (x - mx) + gn[1] * (y - my) + gn[2];
+      return { lat: n / M_POR_GRAU_LAT + mLat, lng: e / (M_POR_GRAU_LAT * kLng) + mLng };
+    };
     // Unidades do desenho por metro (média das duas direções)
     const unidadesPorMetro = (Math.hypot(fx[0], fy[0]) + Math.hypot(fx[1], fy[1])) / 2;
 
@@ -60,7 +66,7 @@
       const n = gn[0] * X[i] + gn[1] * Y[i] + gn[2];
       return Math.hypot(e - E[i], n - N[i]);
     });
-    return { paraMapa, unidadesPorMetro, erros, erroMax: Math.max(...erros) };
+    return { paraMapa, paraGps, unidadesPorMetro, erros, erroMax: Math.max(...erros) };
   }
 
   // Aceita "-8.1834, -34.9201" (formato do Google Maps) e variações.

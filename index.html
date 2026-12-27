@@ -159,14 +159,42 @@
       display: flex; align-items: center; justify-content: center;
       transition: filter .12s, transform .1s;
     }
+    #selection-route {
+      width: 48px; height: 48px; border-radius: 50%; flex-shrink: 0;
+      background: #16a34a; color: #fff; border: none; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      transition: filter .12s, transform .1s;
+    }
+    #selection-route svg { width: 24px; height: 24px; }
+    #selection-route:hover  { filter: brightness(1.1); }
+    #selection-route:active { transform: scale(.93); }
     #selection-confirm:hover  { filter: brightness(1.1); }
     #selection-confirm:active { transform: scale(.93); }
 
     @media (max-width: 768px) {
       #selection-bar { left: 14px; bottom: 96px; padding: 9px 11px 9px 16px; }
       #selection-confirm { width: 56px; height: 56px; font-size: 1.5rem; }
+      #selection-route { width: 56px; height: 56px; }
       #selection-count { font-size: 0.88rem; }
     }
+
+    /* ══ ESCOLHA DA QUADRA PARA A ROTA ══════════════════ */
+    #route-overlay {
+      position: fixed; inset: 0; z-index: 60; background: rgba(15,23,42,.55);
+      display: none; align-items: center; justify-content: center; padding: 20px;
+    }
+    #route-overlay.show { display: flex; }
+    #route-modal {
+      background: var(--panel-bg); border-radius: 16px; box-shadow: 0 8px 40px rgba(0,0,0,.25);
+      padding: 22px; width: 100%; max-width: 360px;
+    }
+    #route-modal h3 { font-size: 1.05rem; color: var(--text-1); margin-bottom: 14px; }
+    #route-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 8px; max-height: 50vh; overflow-y: auto; }
+    #route-list button {
+      min-height: 48px; border-radius: 10px; border: none; background: #16a34a; color: #fff;
+      font-size: 1rem; font-weight: 700; cursor: pointer;
+    }
+    #route-cancel { background: var(--bar-track); color: var(--text-2); }
 
     /* ══ MODAL DE CONFIRMAÇÃO ═══════════════════════════ */
     #confirm-overlay {
@@ -417,7 +445,19 @@
 <div id="selection-bar">
   <span id="selection-count">0 selecionadas</span>
   <button id="selection-clear" title="Limpar seleção">✕</button>
-  <button id="selection-confirm" title="Confirmar">✓</button>
+  <button id="selection-route" title="Traçar rota" aria-label="Traçar rota até a quadra">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20v-7a4 4 0 0 1 4-4h10"/><path d="M14 4l5 5-5 5"/></svg>
+  </button>
+  <button id="selection-confirm" title="Confirmar" aria-label="Confirmar quadras">✓</button>
+</div>
+
+<!-- Escolha do destino quando há mais de uma quadra selecionada -->
+<div id="route-overlay">
+  <div id="route-modal" role="dialog" aria-modal="true" aria-labelledby="route-title">
+    <h3 id="route-title">Rota para qual quadra?</h3>
+    <div id="route-list"></div>
+    <div class="modal-actions"><button id="route-cancel">Cancelar</button></div>
+  </div>
 </div>
 
 <!-- Painel de territórios -->
@@ -1748,6 +1788,70 @@ btnLoc.addEventListener('click', () => {
   }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
 });
 window.addEventListener('resize', atualizarMarcador);
+
+// ─────────────────────────────────────────────
+//  Traçar rota até a quadra
+//  A rota é entregue ao Google Maps (modo carro), que parte do GPS da pessoa e
+//  conhece mão/contramão. NÃO calcular a rota aqui com dados do OpenStreetMap:
+//  a maioria das ruas do bairro está lá sem informação de sentido.
+// ─────────────────────────────────────────────
+const routeOverlay = document.getElementById('route-overlay');
+
+// Ponto garantidamente dentro da quadra (o centro do retângulo pode cair fora
+// em quadras irregulares), em unidades do viewBox.
+function pontoNaQuadra(id) {
+  const el = svgView && svgView.getElementById(id);
+  if (!el) return null;
+  const b = el.getBBox(), N = 24, dentro = [];
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const p = svgView.createSVGPoint();
+    p.x = b.x + (i + .5) * b.width / N; p.y = b.y + (j + .5) * b.height / N;
+    if (el.isPointInFill(p)) dentro.push(p);
+  }
+  if (!dentro.length) return null;
+  const cx = dentro.reduce((s, p) => s + p.x, 0) / dentro.length;
+  const cy = dentro.reduce((s, p) => s + p.y, 0) / dentro.length;
+  const dist = p => Math.hypot(p.x - cx, p.y - cy);
+  const melhor = dentro.reduce((a, p) => dist(p) < dist(a) ? p : a);
+  const raiz = svgView.getScreenCTM(), ctm = el.getScreenCTM();
+  if (!raiz || !ctm) return null;
+  return melhor.matrixTransform(raiz.inverse().multiply(ctm));
+}
+
+function urlRota(id) {
+  const p = geoTransf && pontoNaQuadra(id);
+  if (!p) return null;
+  const g = geoTransf.paraGps(p.x, p.y);
+  // Sem "origin": o Google Maps usa a localização atual do aparelho
+  return 'https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=' +
+    encodeURIComponent(`${g.lat.toFixed(6)},${g.lng.toFixed(6)}`);
+}
+
+function abrirRota(id) {
+  const url = urlRota(id);
+  if (!url) { geoAviso('Não foi possível localizar a quadra. Verifique a internet e tente de novo.'); return; }
+  window.open(url, '_blank', 'noopener');
+}
+
+function fecharRota() { routeOverlay.classList.remove('show'); }
+
+document.getElementById('selection-route').addEventListener('click', e => {
+  e.stopPropagation();
+  const ids = [...selection];
+  if (!ids.length) return;
+  if (ids.length === 1) { abrirRota(ids[0]); return; }
+  const lista = document.getElementById('route-list');
+  lista.innerHTML = '';
+  ids.sort((a, b) => compareLabels(labelOf(a), labelOf(b))).forEach(id => {
+    const b = document.createElement('button');
+    b.textContent = labelOf(id);
+    b.addEventListener('click', () => { fecharRota(); abrirRota(id); });
+    lista.appendChild(b);
+  });
+  routeOverlay.classList.add('show');
+});
+document.getElementById('route-cancel').addEventListener('click', fecharRota);
+routeOverlay.addEventListener('click', e => { if (e.target === routeOverlay) fecharRota(); });
 
 // ─────────────────────────────────────────────
 //  Init
