@@ -41,7 +41,9 @@
     #map-container { position: fixed; inset: 0; background: var(--bg); transition: background .3s; }
     #map-viewport  { position: absolute; inset: 0; cursor: grab; user-select: none; touch-action: none; }
     #map-viewport.dragging { cursor: grabbing; }
-    #map-inner { position: relative; transform-origin: 0 0; will-change: transform; }
+    #map-inner { position: relative; transform-origin: 0 0; }
+    /* Só durante o gesto: fora dele o navegador redesenha o vetor nítido no zoom atual */
+    #map-inner.movendo { will-change: transform; }
     #map-inner svg { display: block; }
 
     /* Camada visível (Mapa.svg) — mostra ruas e nomes, é onde a marcação aparece */
@@ -580,8 +582,15 @@ let panning = false, panStart = null, dragMoved = false;
 const viewport = document.getElementById('map-viewport');
 const inner    = document.getElementById('map-inner');
 
+let movendoTimer = null;
 function applyTx() {
   inner.style.transform = `translate(${tx}px,${ty}px) scale(${sc})`;
+  // will-change deixa o gesto fluido, mas congela o mapa como imagem no
+  // tamanho em que começou (fica borrado no zoom). Liga só durante o
+  // movimento e solta logo depois, para o vetor ser redesenhado nítido.
+  inner.classList.add('movendo');
+  clearTimeout(movendoTimer);
+  movendoTimer = setTimeout(() => inner.classList.remove('movendo'), 220);
   if (typeof atualizarMarcador === 'function') atualizarMarcador();
 }
 function fitSvg(svg) {
@@ -1203,29 +1212,31 @@ function wrapCanvasText(ctx, text, maxWidth) {
 function measureTitleBanner(title, cw) {
   if (!title || !title.trim()) return { lines: [], bannerH: 0, fontPx: 0, lineHeight: 0 };
   const tmp = document.createElement('canvas').getContext('2d');
-  const fontPx = 56;
+  const fontPx = Math.max(40, Math.round(cw * 0.025));
+  const k = fontPx / 56;
   tmp.font = `700 ${fontPx}px system-ui, sans-serif`;
-  const lines = wrapCanvasText(tmp, title.trim(), cw - 80).slice(0, 3);
+  const lines = wrapCanvasText(tmp, title.trim(), cw - 80 * k).slice(0, 3);
   const lineHeight = Math.round(fontPx * 1.25);
-  const bannerH = 40 + lines.length * lineHeight + 26;
-  return { lines, bannerH, fontPx, lineHeight };
+  const bannerH = Math.round(40 * k + lines.length * lineHeight + 26 * k);
+  return { lines, bannerH, fontPx, lineHeight, k };
 }
 function drawTitleBanner(ctx, cw, meta) {
   const { lines, bannerH, fontPx, lineHeight } = meta;
+  const k = meta.k || 1;
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, cw, bannerH);
   ctx.fillStyle = '#1e293b';
   ctx.font = `700 ${fontPx}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
-  let y = 40 + Math.round(fontPx * 0.85);
+  let y = Math.round(40 * k + fontPx * 0.85);
   for (const line of lines) {
     ctx.fillText(line, cw / 2, y);
     y += lineHeight;
   }
   ctx.textAlign = 'left';
   ctx.strokeStyle = '#e2e8f0';
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(40, bannerH - 14); ctx.lineTo(cw - 40, bannerH - 14); ctx.stroke();
+  ctx.lineWidth = 2 * k;
+  ctx.beginPath(); ctx.moveTo(40 * k, bannerH - 14 * k); ctx.lineTo(cw - 40 * k, bannerH - 14 * k); ctx.stroke();
 }
 
 async function buildExportBlob() {
@@ -1235,16 +1246,22 @@ async function buildExportBlob() {
   }
   const doc = new DOMParser().parseFromString(mapaCompletoText, 'image/svg+xml');
   const svg = doc.querySelector('svg');
-  const vb  = svg.viewBox.baseVal;
-  const W   = vb.width  || 1600;
-  const H   = vb.height || 1600;
 
-  // Renderiza em resolução maior para nitidez (SVG é vetorial → escala sem perda).
-  // MAX_DIM menor = gera mais rápido, o que importa pro compartilhamento no
-  // Android: navigator.share() só funciona dentro da janela curta de "gesto
-  // do usuário" logo após o clique — se a geração da imagem demorar demais,
-  // o navegador recusa o compartilhamento silenciosamente.
-  const MAX_DIM    = 2400;
+  // O desenho tem ~54% de margem vazia em volta: recorta só o conteúdo
+  // (mapa, título e legendas), para os pixels irem para as quadras.
+  svg.style.cssText = 'position:fixed; left:-99999px; top:0;';
+  document.body.appendChild(svg);
+  const bb = svg.getBBox();
+  document.body.removeChild(svg);
+  svg.removeAttribute('style');
+  const margem = Math.max(bb.width, bb.height) * 0.02;
+  const vx = bb.x - margem, vy = bb.y - margem;
+  const W  = bb.width + margem * 2, H = bb.height + margem * 2;
+  svg.setAttribute('viewBox', `${vx} ${vy} ${W} ${H}`);
+
+  // Resolução alta (vetor escala sem perda), limitada a ~16M px pelo teto de
+  // canvas do Safari no iPhone.
+  const MAX_DIM    = 4096;
   const MAX_PIXELS = 16e6;
   let scale = MAX_DIM / Math.max(W, H);
   if (W * scale * H * scale > MAX_PIXELS) scale = Math.sqrt(MAX_PIXELS / (W * H));
@@ -1428,36 +1445,53 @@ document.getElementById('maps-list').addEventListener('click', async e => {
   }
 });
 
+// Imagem do mapa completo. Se o celular recusar o compartilhamento porque a
+// geração demorou (o Android só permite share logo após o toque), guarda a
+// imagem pronta e o próximo toque envia na hora.
+let mapaPronto = null;
+const BTN_MAPA_TXT = '📤 Compartilhar mapa';
 document.getElementById('btn-share-map').addEventListener('click', async () => {
-  const btn  = document.getElementById('btn-share-map');
-  const orig = btn.textContent;
-  btn.disabled    = true;
-  btn.textContent = '⏳ Gerando imagem...';
+  const btn = document.getElementById('btn-share-map');
   try {
-    const blob = await buildExportBlob();
-    const file = new File([blob], 'mapa-territorios.png', { type: 'image/png' });
-
+    let file = mapaPronto;
+    if (!file) {
+      btn.disabled    = true;
+      btn.textContent = '⏳ Gerando imagem...';
+      const blob = await buildExportBlob();
+      file = new File([blob], 'mapa-territorios.png', { type: 'image/png' });
+    }
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      // Sem "title"/"text": alguns apps Android (ex: certas versões do
-      // WhatsApp) ignoram o arquivo quando o payload do compartilhamento
-      // vem com campos extras além de "files".
-      await navigator.share({ files: [file] });
+      try {
+        // Sem "title"/"text": alguns apps Android (ex: certas versões do
+        // WhatsApp) ignoram o arquivo quando o payload vem com campos extras.
+        await navigator.share({ files: [file] });
+        mapaPronto = null;
+      } catch (e) {
+        if (e.name === 'NotAllowedError' && !mapaPronto) {
+          mapaPronto = file;
+          btn.disabled = false;
+          btn.textContent = '📤 Imagem pronta — toque para enviar';
+          return;
+        }
+        throw e;
+      }
     } else {
       const a = document.createElement('a');
-      a.href     = URL.createObjectURL(blob);
+      a.href     = URL.createObjectURL(file);
       a.download = 'mapa-territorios.png';
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      mapaPronto = null;
     }
   } catch (e) {
+    mapaPronto = null;
     if (e.name !== 'AbortError') {   // AbortError = usuário cancelou o share
       console.error(e);
-      alert('Não foi possível compartilhar. Tenta de novo — em alguns celulares o compartilhamento falha se a imagem demorar muito pra gerar.');
+      alert('Não foi possível compartilhar. Tente de novo.');
     }
-  } finally {
-    btn.disabled    = false;
-    btn.textContent = orig;
   }
+  btn.disabled    = false;
+  btn.textContent = BTN_MAPA_TXT;
 });
 
 // ─────────────────────────────────────────────
