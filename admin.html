@@ -9,6 +9,7 @@
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
+<script src="/geo.js"></script>
 
 <style>
   :root {
@@ -142,6 +143,29 @@
     color: var(--text-2); font-size: 0.85rem; text-align: center; padding: 20px;
   }
   #admin-map-err { display: none; color: var(--reset-color); }
+
+  /* ══ CALIBRAÇÃO DA LOCALIZAÇÃO ═══════════════════════ */
+  .calib { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+  .calib-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .calib-top strong { font-size: .88rem; }
+  .calib-top span { font-size: .78rem; color: var(--text-2); }
+  .calib button { font: inherit; font-size: .8rem; font-weight: 600; padding: 8px 12px; border-radius: 8px; cursor: pointer; border: 1.5px solid var(--accent); background: transparent; color: var(--accent); }
+  .calib button.on { background: var(--accent); color: #fff; }
+  .calib button:disabled { opacity: .5; cursor: default; }
+  .calib-passos { font-size: .78rem; color: var(--text-2); line-height: 1.55; }
+  .calib-passos b { color: var(--text-1); }
+  .calib-linha { display: flex; gap: 8px; }
+  .calib-linha input { flex: 1; min-width: 0; padding: 9px 11px; font-size: .88rem; border: 1.5px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text-1); font-family: inherit; outline: none; }
+  .calib-linha input:focus { border-color: var(--accent); }
+  .calib-pend { font-size: .8rem; font-weight: 600; }
+  .calib-pend.vazio { color: var(--text-3); font-weight: 400; }
+  .calib-lista { list-style: none; display: flex; flex-direction: column; gap: 4px; }
+  .calib-lista li { display: flex; align-items: center; gap: 8px; font-size: .78rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .calib-lista li b { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; background: #e11d2e; color: #fff; align-items: center; justify-content: center; font-size: .7rem; flex-shrink: 0; }
+  .calib-lista li .del { margin-left: auto; padding: 2px 8px; border: none; color: var(--reset-color); }
+  .calib-status { font-size: .8rem; font-weight: 600; }
+  .calib-status.ok { color: #16a34a; } .calib-status.aviso { color: #d97706; } .calib-status.ruim { color: var(--reset-color); }
+  #admin-map-viewport.calibrando { cursor: crosshair; }
   @media (max-width: 640px) {
     #admin-map-viewport { height: 400px; }
   }
@@ -199,6 +223,24 @@
         </div>
         <span class="chevron">▾</span>
       </summary>
+      <div class="calib">
+        <div class="calib-top">
+          <div><strong>Localização (GPS)</strong><br><span id="calib-resumo">Carregando…</span></div>
+          <button id="calib-toggle">Calibrar</button>
+        </div>
+        <div id="calib-painel" hidden>
+          <p class="calib-passos"><b>1.</b> Toque num ponto bem reconhecível do mapa abaixo (uma esquina, por exemplo).<br>
+          <b>2.</b> No Google Maps, segure o dedo nesse mesmo lugar e copie as coordenadas que aparecem (ex.: <b>-8.1834, -34.9201</b>).<br>
+          <b>3.</b> Cole aqui e toque em Adicionar. Use pelo menos <b>3 pontos</b> espalhados pelo mapa; 4 ou 5 deixam mais preciso.</p>
+          <div class="calib-pend vazio" id="calib-pend">Nenhum ponto escolhido no mapa ainda</div>
+          <div class="calib-linha">
+            <input id="calib-coords" inputmode="decimal" placeholder="-8.1834, -34.9201" autocomplete="off">
+            <button id="calib-add" disabled>Adicionar</button>
+          </div>
+          <ul class="calib-lista" id="calib-lista"></ul>
+          <div class="calib-status" id="calib-status"></div>
+        </div>
+      </div>
       <div id="admin-map-viewport">
         <div id="admin-map-inner"></div>
         <div id="admin-zoom-bar">
@@ -278,6 +320,7 @@ function loadMapStateFromLocalStorage() {
   let tx = 0, ty = 0, sc = 1;
   let panning = false, panStart = null, dragMoved = false;
   let svgView = null, svgHit = null;
+  let calibrando = false;
   let mapReady = false; // true depois que o SVG carrega e a 1ª medição de tamanho é válida
 
   function fragmentsOf(cid) {
@@ -392,7 +435,7 @@ function loadMapStateFromLocalStorage() {
       p.addEventListener('mouseleave', () => setHover(canon(p.id), false));
       p.addEventListener('click', e => {
         e.stopPropagation();
-        if (dragMoved) return;
+        if (dragMoved || calibrando) return;
         const id = canon(p.id);
         if (mapState.visited[id]) delete mapState.visited[id];
         else mapState.visited[id] = true;
@@ -451,7 +494,114 @@ function loadMapStateFromLocalStorage() {
     wasVisible = isVisible;
   }, 200);
 
-  window.__adminMap = { applyAllVisited };
+
+  // ── Calibração da localização ─────────────────────────────
+  // Pontos {x, y, lat, lng}: x/y no viewBox do Mapa.svg, lat/lng do Google Maps.
+  let calibPontos = [];
+  let calibRef = null;
+  let pendente = null;                 // {x, y} escolhido no mapa
+  const NS = 'http://www.w3.org/2000/svg';
+  let marcas = null;                   // <g> com os marcadores
+  const $ = id => document.getElementById(id);
+
+  function desenharMarcas() {
+    if (!svgView) return;
+    if (!marcas) { marcas = document.createElementNS(NS, 'g'); svgView.appendChild(marcas); }
+    marcas.innerHTML = '';
+    marcas.style.display = calibrando ? '' : 'none';
+    const item = (x, y, txt, cor) => {
+      const g = document.createElementNS(NS, 'g');
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', x); c.setAttribute('cy', y); c.setAttribute('r', 7);
+      c.setAttribute('fill', cor); c.setAttribute('stroke', '#fff'); c.setAttribute('stroke-width', 2);
+      const t = document.createElementNS(NS, 'text');
+      t.setAttribute('x', x); t.setAttribute('y', y + 3.2); t.setAttribute('text-anchor', 'middle');
+      t.setAttribute('font-size', 9); t.setAttribute('font-weight', 700); t.setAttribute('fill', '#fff');
+      t.setAttribute('font-family', 'Arial, sans-serif'); t.textContent = txt;
+      g.appendChild(c); g.appendChild(t); marcas.appendChild(g);
+    };
+    calibPontos.forEach((p, i) => item(p.x, p.y, String(i + 1), '#e11d2e'));
+    if (pendente) item(pendente.x, pendente.y, '+', '#2563eb');
+  }
+
+  function renderCalib() {
+    const T = MapaGeo.criarTransformacao(calibPontos);
+    const n = calibPontos.length;
+    $('calib-resumo').textContent = T
+      ? `Ativa com ${n} pontos (erro máx. ~${Math.round(T.erroMax)} m)`
+      : n ? `Incompleta: ${n} de 3 pontos` : 'Ainda não configurada';
+    const lista = $('calib-lista');
+    lista.innerHTML = '';
+    calibPontos.forEach((p, i) => {
+      const li = document.createElement('li');
+      const erro = T ? ` · erro ${Math.round(T.erros[i])} m` : '';
+      li.innerHTML = `<b></b><span></span><button class="del" title="Remover ponto">Remover</button>`;
+      li.querySelector('b').textContent = i + 1;
+      li.querySelector('span').textContent = `${p.lat.toFixed(6)}, ${p.lng.toFixed(6)}${erro}`;
+      li.querySelector('.del').onclick = () => { calibPontos.splice(i, 1); salvarCalib(); };
+      lista.appendChild(li);
+    });
+    const st = $('calib-status');
+    if (!T) { st.className = 'calib-status'; st.textContent = n >= 3 ? 'Os pontos estão alinhados demais. Escolha pontos espalhados.' : ''; }
+    else if (n === 3) { st.className = 'calib-status aviso'; st.textContent = 'Funcionando. Um 4º ponto permite conferir a precisão.'; }
+    else if (T.erroMax <= 15) { st.className = 'calib-status ok'; st.textContent = 'Boa precisão.'; }
+    else if (T.erroMax <= 40) { st.className = 'calib-status aviso'; st.textContent = 'Precisão razoável. Confira o ponto com maior erro.'; }
+    else { st.className = 'calib-status ruim'; st.textContent = 'Algum ponto parece errado: remova o de maior erro e marque de novo.'; }
+    desenharMarcas();
+  }
+
+  function salvarCalib() {
+    renderCalib();
+    if (calibRef) calibRef.set(calibPontos).catch(e => { console.error(e); alert('Não foi possível salvar a calibração.'); });
+  }
+
+  $('calib-toggle').addEventListener('click', () => {
+    calibrando = !calibrando;
+    $('calib-painel').hidden = !calibrando;
+    $('calib-toggle').classList.toggle('on', calibrando);
+    $('calib-toggle').textContent = calibrando ? 'Concluir' : 'Calibrar';
+    viewport.classList.toggle('calibrando', calibrando);
+    if (!calibrando) { pendente = null; $('calib-add').disabled = true; }
+    desenharMarcas();
+  });
+
+  // Toque no mapa durante a calibração: escolhe o ponto (antes das quadras)
+  viewport.addEventListener('click', e => {
+    if (!calibrando || dragMoved || !svgView) return;
+    if (e.target.closest('#admin-zoom-bar')) return;
+    e.stopPropagation(); e.preventDefault();
+    const pt = svgView.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const p = pt.matrixTransform(svgView.getScreenCTM().inverse());
+    pendente = { x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 };
+    const pend = $('calib-pend');
+    pend.className = 'calib-pend';
+    pend.textContent = 'Ponto escolhido (marcado com + azul). Agora cole as coordenadas dele.';
+    $('calib-add').disabled = false;
+    desenharMarcas();
+    $('calib-coords').focus();
+  }, true);
+
+  function adicionar() {
+    if (!pendente) return;
+    const c = MapaGeo.lerCoordenadas($('calib-coords').value);
+    if (!c) { $('calib-status').className = 'calib-status ruim'; $('calib-status').textContent = 'Coordenadas inválidas. Cole no formato -8.1834, -34.9201.'; return; }
+    calibPontos.push({ x: pendente.x, y: pendente.y, lat: c.lat, lng: c.lng });
+    pendente = null;
+    $('calib-coords').value = '';
+    $('calib-add').disabled = true;
+    const pend = $('calib-pend'); pend.className = 'calib-pend vazio'; pend.textContent = 'Toque no próximo ponto do mapa';
+    salvarCalib();
+  }
+  $('calib-add').addEventListener('click', adicionar);
+  $('calib-coords').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); adicionar(); } });
+
+  function definirCalibracao(ref, pontos) {
+    calibRef = ref;
+    calibPontos = Array.isArray(pontos) ? pontos.filter(p => p && isFinite(p.x) && isFinite(p.lat)) : [];
+    renderCalib();
+  }
+
+  window.__adminMap = { applyAllVisited, definirCalibracao };
   loadAdminMap();
 })();
 
@@ -627,6 +777,9 @@ if (FIREBASE_CONFIG) {
       console.error(err);
       loadMapStateFromLocalStorage();
     });
+
+    const calibRef = firebase.database().ref('calibracao');
+    calibRef.on('value', snap => { if (window.__adminMap) window.__adminMap.definirCalibracao(calibRef, snap.val()); });
 
     titleRef = firebase.database().ref('titulo');
     titleRef.on('value', snap => {
