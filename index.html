@@ -178,24 +178,6 @@
       #selection-count { font-size: 0.88rem; }
     }
 
-    /* ══ ESCOLHA DA QUADRA PARA A ROTA ══════════════════ */
-    #route-overlay {
-      position: fixed; inset: 0; z-index: 60; background: rgba(15,23,42,.55);
-      display: none; align-items: center; justify-content: center; padding: 20px;
-    }
-    #route-overlay.show { display: flex; }
-    #route-modal {
-      background: var(--panel-bg); border-radius: 16px; box-shadow: 0 8px 40px rgba(0,0,0,.25);
-      padding: 22px; width: 100%; max-width: 360px;
-    }
-    #route-modal h3 { font-size: 1.05rem; color: var(--text-1); margin-bottom: 14px; }
-    #route-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); gap: 8px; max-height: 50vh; overflow-y: auto; }
-    #route-list button {
-      min-height: 48px; border-radius: 10px; border: none; background: #16a34a; color: #fff;
-      font-size: 1rem; font-weight: 700; cursor: pointer;
-    }
-    #route-cancel { background: var(--bar-track); color: var(--text-2); }
-
     /* ══ MODAL DE CONFIRMAÇÃO ═══════════════════════════ */
     #confirm-overlay {
       position: fixed; inset: 0; z-index: 60;
@@ -449,15 +431,6 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20v-7a4 4 0 0 1 4-4h10"/><path d="M14 4l5 5-5 5"/></svg>
   </button>
   <button id="selection-confirm" title="Confirmar" aria-label="Confirmar quadras">✓</button>
-</div>
-
-<!-- Escolha do destino quando há mais de uma quadra selecionada -->
-<div id="route-overlay">
-  <div id="route-modal" role="dialog" aria-modal="true" aria-labelledby="route-title">
-    <h3 id="route-title">Rota para qual quadra?</h3>
-    <div id="route-list"></div>
-    <div class="modal-actions"><button id="route-cancel">Cancelar</button></div>
-  </div>
 </div>
 
 <!-- Painel de territórios -->
@@ -1005,6 +978,8 @@ function updateSelectionBar() {
   bar.classList.toggle('show', n > 0);
   document.getElementById('selection-count').textContent =
     n === 1 ? '1 selecionada' : `${n} selecionadas`;
+  // A rota leva a uma quadra só: com mais de uma selecionada, o botão some
+  document.getElementById('selection-route').style.display = n === 1 ? '' : 'none';
   // Só quadras cinzas: não há o que confirmar, sobra apenas a rota
   document.getElementById('selection-confirm').style.display = aConfirmar().length ? '' : 'none';
 }
@@ -1805,8 +1780,6 @@ window.addEventListener('resize', atualizarMarcador);
 //  conhece mão/contramão. NÃO calcular a rota aqui com dados do OpenStreetMap:
 //  a maioria das ruas do bairro está lá sem informação de sentido.
 // ─────────────────────────────────────────────
-const routeOverlay = document.getElementById('route-overlay');
-
 // Ponto garantidamente dentro da quadra (o centro do retângulo pode cair fora
 // em quadras irregulares), em unidades do viewBox.
 function pontoNaQuadra(id) {
@@ -1843,25 +1816,10 @@ function abrirRota(id) {
   window.open(url, '_blank', 'noopener');
 }
 
-function fecharRota() { routeOverlay.classList.remove('show'); }
-
 document.getElementById('selection-route').addEventListener('click', e => {
   e.stopPropagation();
-  const ids = [...selection];
-  if (!ids.length) return;
-  if (ids.length === 1) { abrirRota(ids[0]); return; }
-  const lista = document.getElementById('route-list');
-  lista.innerHTML = '';
-  ids.sort((a, b) => compareLabels(labelOf(a), labelOf(b))).forEach(id => {
-    const b = document.createElement('button');
-    b.textContent = labelOf(id);
-    b.addEventListener('click', () => { fecharRota(); abrirRota(id); });
-    lista.appendChild(b);
-  });
-  routeOverlay.classList.add('show');
+  if (selection.size === 1) abrirRota([...selection][0]);
 });
-document.getElementById('route-cancel').addEventListener('click', fecharRota);
-routeOverlay.addEventListener('click', e => { if (e.target === routeOverlay) fecharRota(); });
 
 // ─────────────────────────────────────────────
 //  Init
