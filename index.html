@@ -595,6 +595,7 @@ function initFirebase() {
       renderSidebar();
       renderMapsListIfNeeded();
       updateStats();
+      updateSelectionBar();
     });
 
     // Indicador de conexão
@@ -855,9 +856,8 @@ function setupBlockClicks() {
       e.stopPropagation();
       if (dragMoved) return;
       const id = canon(p.id);
-      // Desmarcar foi desativado na página principal — só é possível pelo
-      // mapa de correção livre no admin.html.
-      if (state.visited[id]) return;
+      // Quadra já trabalhada (cinza) também pode ser selecionada, mas só para
+      // traçar rota: ver aConfirmar(). Desmarcar continua só no admin.html.
       toggleSelection(id);
     });
   }
@@ -997,12 +997,16 @@ function applySelectionVisuals() {
     });
   });
 }
+// Quadras selecionadas que ainda podem ser confirmadas (exclui as cinzas)
+function aConfirmar() { return [...selection].filter(id => !state.visited[id]); }
 function updateSelectionBar() {
   const bar = document.getElementById('selection-bar');
   const n = selection.size;
   bar.classList.toggle('show', n > 0);
   document.getElementById('selection-count').textContent =
     n === 1 ? '1 selecionada' : `${n} selecionadas`;
+  // Só quadras cinzas: não há o que confirmar, sobra apenas a rota
+  document.getElementById('selection-confirm').style.display = aConfirmar().length ? '' : 'none';
 }
 function toggleSelection(id) {
   if (selection.has(id)) selection.delete(id);
@@ -1037,9 +1041,10 @@ const confirmSummary = document.getElementById('confirm-summary');
 const confirmSubmit  = document.getElementById('confirm-submit');
 
 function openConfirmModal() {
-  if (selection.size === 0) return;
-  const n = selection.size;
-  const labels = [...selection].map(labelOf).sort(compareLabels);
+  const ids = aConfirmar();
+  const n = ids.length;
+  if (n === 0) return;
+  const labels = ids.map(labelOf).sort(compareLabels);
   confirmSummary.innerHTML = `${n} quadra${n > 1 ? 's' : ''} selecionada${n > 1 ? 's' : ''}: <b>${escHtml(joinWithE(labels))}</b>`;
   confirmName.value = '';
   confirmDate.value = new Date().toISOString().slice(0, 10);
@@ -1077,7 +1082,12 @@ confirmSubmit.addEventListener('click', async () => {
   if (!nome) { confirmName.focus(); return; }
   if (!data) { confirmDate.focus(); return; }
 
-  const ids  = [...selection];
+  const ids  = aConfirmar();
+  if (!ids.length) {   // outra pessoa confirmou enquanto o modal estava aberto
+    closeConfirmModal(); updateSelectionBar();
+    geoAviso('Essas quadras já foram confirmadas.');
+    return;
+  }
   const orig = confirmSubmit.textContent;
   confirmSubmit.disabled    = true;
   confirmSubmit.textContent = 'Salvando...';
