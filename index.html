@@ -1301,7 +1301,8 @@ async function buildExportBlob() {
   Object.keys(state.visited).forEach(id => {
     if (!state.visited[id]) return;
     fragmentsOf(id).forEach(realId => {
-      const p = doc.getElementById(realId);
+      // Busca no svg, não no doc: ao medir acima, ele saiu do doc original
+      const p = svg.querySelector('#' + CSS.escape(realId));
       if (p) { p.style.fill = '#7a7a7a'; p.style.fillOpacity = '1'; }
     });
   });
